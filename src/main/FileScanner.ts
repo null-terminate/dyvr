@@ -71,7 +71,7 @@ interface ColumnStats {
 }
 
 /**
- * JSONScanner handles scanning and parsing JSON files from source data folders,
+ * FileScanner handles scanning and parsing JSON, JSONL, DynamoDB JSON, and CSV files from source data folders,
  * analyzing their schema, and preparing data for database insertion.
  */
 export class FileScanner {
@@ -101,7 +101,7 @@ export class FileScanner {
           continue;
         }
 
-        const jsonFiles = await this.findJsonFiles(sourceFolder.path);
+        const jsonFiles = await this.findFiles(sourceFolder.path);
         allJsonFiles.push(...jsonFiles);
       } catch (error) {
         this.errors.push({
@@ -152,10 +152,10 @@ export class FileScanner {
   }
 
   /**
-   * Recursively find all JSON and JSONL files in a directory
+   * Recursively find all JSON, JSONL, DynamoDB JSON, and CSV files in a directory
    */
-  async findJsonFiles(dirPath: string): Promise<string[]> {
-    const jsonFiles: string[] = [];
+  async findFiles(dirPath: string): Promise<string[]> {
+    const files: string[] = [];
 
     const scanDirectory = async (currentPath: string): Promise<void> => {
       try {
@@ -173,8 +173,8 @@ export class FileScanner {
             }
           } else if (stats.isFile()) {
             const ext = path.extname(item).toLowerCase();
-            if (ext === '.json' || ext === '.jsonl' || ext === '.jsonddb') {
-              jsonFiles.push(itemPath);
+            if (ext === '.json' || ext === '.jsonl' || ext === '.jsonddb' || ext === '.csv') {
+              files.push(itemPath);
             }
           }
         }
@@ -187,7 +187,7 @@ export class FileScanner {
     };
 
     await scanDirectory(dirPath);
-    return jsonFiles;
+    return files;
   }
 
   /**
@@ -211,6 +211,8 @@ export class FileScanner {
           return this.parseJsonFile(filePath);
         case '.jsonddb':
           return this.parseDynamoDBJsonFile(filePath);
+        case '.csv':
+          return this.parseCsvFile(filePath);
         default:
           throw new Error(`Unsupported file extension: ${extension}`);
       }
@@ -403,6 +405,189 @@ export class FileScanner {
     } catch (error) {
       throw new Error(`Failed to parse DynamoDB JSON file ${filePath}: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * Parse a CSV file and return its contents as an array
+   * Each row in a CSV file becomes a separate object with column headers as keys
+   */
+  private async parseCsvFile(filePath: string): Promise<any[]> {
+    try {
+      if (!fs.existsSync(filePath)) {
+        throw new Error('File does not exist');
+      }
+
+      const readline = require('readline');
+      const fileStream = fs.createReadStream(filePath, { encoding: 'utf8' });
+      const rl = readline.createInterface({
+        input: fileStream,
+        crlfDelay: Infinity
+      });
+
+      const validObjects: any[] = [];
+      let headers: string[] = [];
+      let lineNumber = 0;
+
+      for await (const line of rl) {
+        lineNumber++;
+        
+        // Skip empty lines
+        if (!line.trim()) continue;
+        
+        try {
+          // Parse CSV line - simple implementation that handles basic CSV format
+          const values = this.parseCsvLine(line);
+          
+          if (lineNumber === 1) {
+            // First line contains headers
+            headers = values.map(header => header.trim());
+            
+            // Validate headers
+            if (headers.length === 0) {
+              throw new Error('CSV file must have at least one column header');
+            }
+            
+            // Ensure headers are unique and valid
+            const uniqueHeaders = new Set(headers);
+            if (uniqueHeaders.size !== headers.length) {
+              throw new Error('CSV file contains duplicate column headers');
+            }
+            
+            continue;
+          }
+          
+          // Skip lines that don't have the same number of values as headers
+          if (values.length !== headers.length) {
+            // Only log warning in non-test environments
+            if (process.env['NODE_ENV'] !== 'test') {
+              console.warn(`Skipping line ${lineNumber} in CSV file ${filePath}: expected ${headers.length} columns, got ${values.length}`);
+            }
+            continue;
+          }
+          
+          // Create object from headers and values
+          const record: any = {};
+          headers.forEach((header, index) => {
+            const rawValue = values[index];
+            if (rawValue === undefined) {
+              record[header] = null;
+              return;
+            }
+            
+            let value = rawValue.trim();
+            
+            // Convert empty strings to null
+            if (value === '') {
+              record[header] = null;
+            } else {
+              // Try to infer and convert data types
+              record[header] = this.convertCsvValue(value);
+            }
+          });
+          
+          validObjects.push(record);
+          
+        } catch (parseError) {
+          // Log the error but continue processing other lines
+          if (process.env['NODE_ENV'] !== 'test') {
+            console.warn(`Error parsing line ${lineNumber} in CSV file ${filePath}: ${(parseError as Error).message}`);
+          }
+        }
+      }
+
+      if (headers.length === 0) {
+        throw new Error('No valid headers found in CSV file');
+      }
+
+      if (validObjects.length === 0) {
+        throw new Error('No valid data rows found in CSV file');
+      }
+
+      return validObjects;
+    } catch (error) {
+      throw new Error(`Failed to parse CSV file ${filePath}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
+   * Parse a single CSV line, handling quoted values and escaped quotes
+   */
+  private parseCsvLine(line: string): string[] {
+    const values: string[] = [];
+    let currentValue = '';
+    let insideQuotes = false;
+    let i = 0;
+
+    while (i < line.length) {
+      const char = line[i];
+      const nextChar = i + 1 < line.length ? line[i + 1] : null;
+
+      if (char === '"') {
+        if (insideQuotes && nextChar === '"') {
+          // Escaped quote inside quoted value
+          currentValue += '"';
+          i += 2; // Skip both quotes
+          continue;
+        } else {
+          // Toggle quote state
+          insideQuotes = !insideQuotes;
+        }
+      } else if (char === ',' && !insideQuotes) {
+        // End of current value
+        values.push(currentValue);
+        currentValue = '';
+      } else {
+        // Regular character
+        currentValue += char;
+      }
+
+      i++;
+    }
+
+    // Add the last value
+    values.push(currentValue);
+
+    return values;
+  }
+
+  /**
+   * Convert a CSV string value to appropriate data type
+   */
+  private convertCsvValue(value: string): any {
+    // Handle null/empty values
+    if (value === '' || value.toLowerCase() === 'null' || value.toLowerCase() === 'n/a') {
+      return null;
+    }
+
+    // Handle boolean values
+    const lowerValue = value.toLowerCase();
+    if (lowerValue === 'true' || lowerValue === 'yes' || lowerValue === '1') {
+      return true;
+    }
+    if (lowerValue === 'false' || lowerValue === 'no' || lowerValue === '0') {
+      return false;
+    }
+
+    // Handle numeric values
+    if (/^-?\d+$/.test(value)) {
+      // Integer
+      const intValue = parseInt(value, 10);
+      // Check for overflow
+      if (intValue.toString() === value) {
+        return intValue;
+      }
+    }
+
+    if (/^-?\d*\.\d+$/.test(value)) {
+      // Float
+      const floatValue = parseFloat(value);
+      if (!isNaN(floatValue) && isFinite(floatValue)) {
+        return floatValue;
+      }
+    }
+
+    // Return as string if no other type matches
+    return value;
   }
 
   /**
@@ -908,7 +1093,7 @@ export class FileScanner {
       
       try {
         if (folder.path) {
-          const jsonFiles = await this.findJsonFiles(folder.path as string);
+          const jsonFiles = await this.findFiles(folder.path as string);
           totalFiles += jsonFiles.length;
           
           // Report progress after counting files in each folder
@@ -989,7 +1174,7 @@ export class FileScanner {
         }
 
         // Find all JSON and JSONL files in the folder
-        const jsonFiles = await this.findJsonFiles(folder.path as string);
+        const jsonFiles = await this.findFiles(folder.path as string);
         
         // Process each file
         for (let j = 0; j < jsonFiles.length; j++) {

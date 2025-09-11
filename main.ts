@@ -465,7 +465,7 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       if (!folder || !folder.path) continue;
       
       try {
-        const jsonFiles = await fileScanner.findJsonFiles(folder.path);
+        const jsonFiles = await fileScanner.findFiles(folder.path);
         totalFiles += jsonFiles.length;
       } catch (error) {
         console.warn(`Error counting files in ${folder.path || 'unknown path'}:`, error);
@@ -485,8 +485,8 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
           continue;
         }
 
-        // Find all JSON and JSONL files in the folder
-        const jsonFiles = await fileScanner.findJsonFiles(folder.path);
+        // Find all supported files in the folder
+        const jsonFiles = await fileScanner.findFiles(folder.path);
         
         // Process each file
         for (let i = 0; i < jsonFiles.length; i++) {
