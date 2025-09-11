@@ -134,21 +134,15 @@ export class DatabaseManager {
 
   /**
    * Create and initialize the complete per-project database schema
-   * This method combines schema creation and initial project data insertion
+   * This method creates the schema tables only (project info is stored in project.json)
    */
   async createProjectSchema(projectId: string, projectName: string, workingDirectory: string): Promise<void> {
     if (!this.isInitialized) {
       throw new Error('Database must be initialized before creating schema');
     }
 
-    // Create the schema tables
+    // Create the schema tables (project info is now stored only in project.json)
     await this.initializeSchema();
-
-    // Insert the project information into the project_info table
-    await this.executeNonQuery(
-      'INSERT INTO project_info (id, name, working_directory) VALUES (?, ?, ?)',
-      [projectId, projectName, workingDirectory]
-    );
   }
 
   /**
@@ -160,24 +154,17 @@ export class DatabaseManager {
       throw new Error('Database must be initialized before migrating schema');
     }
 
-    // Check current schema version (if we had versioning)
-    // For now, we'll just ensure all required tables exist with correct structure
-    const isValid = await this.validateSchema();
-    
-    if (!isValid) {
-      // If schema is invalid, drop existing tables and recreate them
-      try {
-        // Drop existing tables if they exist (in reverse dependency order)
-        await this.executeNonQuery('DROP TABLE IF EXISTS views');
-        await this.executeNonQuery('DROP TABLE IF EXISTS source_folders');
-        await this.executeNonQuery('DROP TABLE IF EXISTS project_info');
-      } catch (error) {
-        // Ignore errors when dropping tables that might not exist
-      }
-      
-      // Recreate the schema
-      await this.initializeSchema();
+    // Drop all legacy tables that are no longer needed (data now stored in project.json)
+    try {
+      await this.executeNonQuery('DROP TABLE IF EXISTS views');
+      await this.executeNonQuery('DROP TABLE IF EXISTS source_folders');
+      await this.executeNonQuery('DROP TABLE IF EXISTS project_info');
+    } catch (error) {
+      // Ignore errors when dropping tables that might not exist
     }
+    
+    // Initialize the schema (which now creates no tables)
+    await this.initializeSchema();
 
     // Future migrations would go here
     // Example: ALTER TABLE statements for schema changes
@@ -377,93 +364,23 @@ export class DatabaseManager {
 
   /**
    * Initialize the per-project database schema
-   * Creates the project_info, source_folders, and views tables for this specific project
+   * No tables are created as all project data is stored in project.json
+   * Database is only used for dynamic data tables created by views
    */
   private async initializeSchema(): Promise<void> {
-    const schemaStatements: TransactionStatement[] = [
-      {
-        sql: `CREATE TABLE IF NOT EXISTS project_info (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          working_directory TEXT NOT NULL,
-          created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-          last_modified DATETIME DEFAULT CURRENT_TIMESTAMP
-        )`
-      },
-      {
-        sql: `CREATE TABLE IF NOT EXISTS source_folders (
-          id TEXT PRIMARY KEY,
-          path TEXT NOT NULL,
-          added_date DATETIME DEFAULT CURRENT_TIMESTAMP
-        )`
-      },
-      {
-        sql: `CREATE TABLE IF NOT EXISTS views (
-          id TEXT PRIMARY KEY,
-          name TEXT NOT NULL,
-          created_date DATETIME DEFAULT CURRENT_TIMESTAMP,
-          last_modified DATETIME DEFAULT CURRENT_TIMESTAMP,
-          last_query TEXT
-        )`
-      }
-    ];
-
-    await this.executeTransaction(schemaStatements);
+    // No schema tables needed - all project metadata is stored in project.json
+    // Database is only used for dynamic data tables created by individual views
   }
 
   /**
    * Validate that the per-project database schema exists and is correct
+   * No schema tables are required as all project data is stored in project.json
+   * Database is only used for dynamic data tables created by views
    */
   private async validateSchema(): Promise<boolean> {
-    try {
-      const requiredTables = ['project_info', 'source_folders', 'views'];
-
-      for (const tableName of requiredTables) {
-        const result = await this.executeQuery(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
-          [tableName]
-        );
-
-        if (result.length === 0) {
-          return false;
-        }
-      }
-
-      // Validate table structures
-      const projectInfoColumns = await this.executeQuery("PRAGMA table_info(project_info)");
-      const expectedProjectInfoColumns = ['id', 'name', 'working_directory', 'created_date', 'last_modified'];
-      const actualProjectInfoColumns = projectInfoColumns.map(col => col.name);
-
-      for (const expectedCol of expectedProjectInfoColumns) {
-        if (!actualProjectInfoColumns.includes(expectedCol)) {
-          return false;
-        }
-      }
-
-      const sourceFoldersColumns = await this.executeQuery("PRAGMA table_info(source_folders)");
-      const expectedSourceFoldersColumns = ['id', 'path', 'added_date'];
-      const actualSourceFoldersColumns = sourceFoldersColumns.map(col => col.name);
-
-      for (const expectedCol of expectedSourceFoldersColumns) {
-        if (!actualSourceFoldersColumns.includes(expectedCol)) {
-          return false;
-        }
-      }
-
-      const viewsColumns = await this.executeQuery("PRAGMA table_info(views)");
-      const expectedViewsColumns = ['id', 'name', 'created_date', 'last_modified', 'last_query'];
-      const actualViewsColumns = viewsColumns.map(col => col.name);
-
-      for (const expectedCol of expectedViewsColumns) {
-        if (!actualViewsColumns.includes(expectedCol)) {
-          return false;
-        }
-      }
-
-      return true;
-    } catch (error) {
-      return false;
-    }
+    // No schema validation needed - database only contains dynamic data tables
+    // All project metadata is stored in project.json files
+    return true;
   }
 
   /**

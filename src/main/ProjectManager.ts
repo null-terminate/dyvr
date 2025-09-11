@@ -73,9 +73,10 @@ export class ProjectManager {
         } else {
           // Create a new project object
           const projectName = path.basename(projectPath);
+          const projectId = uuidv4();
           
           const project: Project = {
-            id: uuidv4(),
+            id: projectId,
             name: projectName,
             workingDirectory: projectPath,
             sourceFolders: [],
@@ -531,24 +532,7 @@ export class ProjectManager {
 
       const result = await this.updateProjectInRegistry(projectId, updatedProject);
 
-      // Ensure project database exists
-      await this.ensureProjectDatabase(projectId, project);
-      
-      // Add to per-project database
-      const dbManager = await this.openProjectDatabase(projectId);
-      
-      // Ensure the source_folders table exists
-      await dbManager.executeNonQuery(
-        'CREATE TABLE IF NOT EXISTS source_folders (id TEXT PRIMARY KEY, path TEXT NOT NULL, added_date TEXT NOT NULL)'
-      );
-      
-      // Insert the source folder
-      await dbManager.executeNonQuery(
-        'INSERT INTO source_folders (id, path, added_date) VALUES (?, ?, ?)',
-        [sourceFolder.id, sourceFolder.path, sourceFolder.addedDate.toISOString()]
-      );
-      
-      // Save to project.json file
+      // Save to project.json file (source folders are now stored only in project.json)
       await this.saveProjectJson(updatedProject);
     } catch (error) {
       if ((error as Error).message.includes('not found') || 
@@ -609,17 +593,7 @@ export class ProjectManager {
 
       const result = await this.updateProjectInRegistry(projectId, updatedProject);
 
-      // Ensure project database exists
-      await this.ensureProjectDatabase(projectId, project);
-      
-      // Remove from per-project database
-      const dbManager = await this.openProjectDatabase(projectId);
-      await dbManager.executeNonQuery(
-        'DELETE FROM source_folders WHERE id = ?',
-        [folderToRemove.id]
-      );
-      
-      // Save to project.json file
+      // Save to project.json file (source folders are now stored only in project.json)
       await this.saveProjectJson(updatedProject);
     } catch (error) {
       if ((error as Error).message.includes('not found') || 
