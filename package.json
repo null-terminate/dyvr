@@ -18,7 +18,7 @@
     "dev:debug": "concurrently \"npm run build:main:watch\" \"npm run dev:renderer\" \"electron --inspect=9229 . --dev\"",
     "dev:renderer": "webpack serve --config webpack.config.js",
     "package": "electron-builder",
-    "package:mac": "electron-builder --mac",
+    "package:mac": "dotenv electron-builder --mac",
     "package:dir": "electron-builder --mac dir",
     "package:mas": "electron-builder --mac mas",
     "package:mas-dev": "electron-builder --mac mas-dev",
