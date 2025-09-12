@@ -34,8 +34,8 @@ contextBridge.exposeInMainWorld(
   },
 
     // Source folder operations
-    addSourceFolder: (projectId: string, folderPath: string) => {
-      ipcRenderer.send('add-source-folder', { projectId, folderPath });
+    addSourceFolder: (projectId: string, folderPath: string, tableName: string) => {
+      ipcRenderer.send('add-source-folder', { projectId, folderPath, tableName });
     },
     onSourceFolderAdded: (callback: (data: { projectId: string, folder: any }) => void) => {
       ipcRenderer.on('source-folder-added', (_event, data) => callback(data));

@@ -6,6 +6,7 @@ import { ViewManager } from './src/main/ViewManager';
 import { FileScanner } from './src/main/FileScanner';
 import { ConfigManager } from './src/main/ConfigManager';
 import { ScanResults, QueryModel, QueryResult, CONFIG_FILENAME } from './src/types';
+import { DEFAULT_TABLE_NAME } from './src/types/constants';
 
 // Enable remote debugging for the main process
 app.commandLine.appendSwitch('remote-debugging-port', '9222');
@@ -317,13 +318,13 @@ ipcMain.on('delete-project', async (event, projectId: string) => {
 /**
  * Add a source folder to a project
  */
-ipcMain.on('add-source-folder', async (event, data: { projectId: string; folderPath: string }) => {
+ipcMain.on('add-source-folder', async (event, data: { projectId: string; folderPath: string; tableName: string }) => {
   try {
-    if (!data || !data.projectId || !data.folderPath) {
-      throw new Error('Project ID and folder path are required');
+    if (!data || !data.projectId || !data.folderPath || !data.tableName) {
+      throw new Error('Project ID, folder path, and table name are required');
     }
 
-    await projectManager.addSourceFolder(data.projectId, data.folderPath);
+    await projectManager.addSourceFolder(data.projectId, data.folderPath, data.tableName);
     
     // Get updated project to return the new source folder
     const project = await projectManager.getProject(data.projectId);
@@ -441,19 +442,34 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       message: 'Scan started in background. Progress will be reported in the Files tab.' 
     });
 
-    // Create a set to track processed columns
-    const processedColumns = new Set<string>();
-    
-    // Drop the existing data table if it exists and create a new one
-    const tableName = 'data'; // For project-wide scanning, use the 'data' table
-    await dbManager.executeNonQuery(`DROP TABLE IF EXISTS ${tableName}`);
-    await dbManager.executeNonQuery(`
-      CREATE TABLE IF NOT EXISTS ${tableName} (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        _source_file TEXT,
-        _scan_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      )
-    `);
+    // Collect all unique table names from source folders
+    const uniqueTableNames = new Set<string>();
+    project.sourceFolders.forEach(folder => {
+      if (folder && folder.tableName) {
+        uniqueTableNames.add(folder.tableName);
+      }
+    });
+
+    // Always include the default table to ensure it's dropped even if no source folders specify it
+    uniqueTableNames.add(DEFAULT_TABLE_NAME);
+
+    // Drop ALL target tables across all source folders before scanning
+    for (const tableName of uniqueTableNames) {
+      await dbManager.executeNonQuery(`DROP TABLE IF EXISTS "${tableName}"`);
+      await dbManager.executeNonQuery(`
+        CREATE TABLE IF NOT EXISTS "${tableName}" (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          _source_file TEXT,
+          _scan_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+    }
+
+    // Create a map to track processed columns for each table
+    const processedColumnsByTable = new Map<string, Set<string>>();
+    uniqueTableNames.forEach(tableName => {
+      processedColumnsByTable.set(tableName, new Set<string>());
+    });
 
     let totalFiles = 0;
     let processedFiles = 0;
@@ -522,6 +538,10 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
               // Define chunk size
               const CHUNK_SIZE = 50;
               
+              // Get the table name for this source folder
+              const currentTableName = folder.tableName || DEFAULT_TABLE_NAME;
+              const processedColumns = processedColumnsByTable.get(currentTableName) || new Set<string>();
+              
               // Process objects in chunks
               for (let i = 0; i < jsonData.length; i += CHUNK_SIZE) {
                 // Get current chunk of objects
@@ -540,7 +560,7 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
                 // Add all new columns to the database at once
                 for (const key of newColumns) {
                   try {
-                    await dbManager.executeNonQuery(`ALTER TABLE ${tableName} ADD COLUMN "${key}" TEXT`);
+                    await dbManager.executeNonQuery(`ALTER TABLE "${currentTableName}" ADD COLUMN "${key}" TEXT`);
                     processedColumns.add(key);
                   } catch (columnError) {
                     // Column might already exist, ignore the error
@@ -597,7 +617,7 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
                   
                   // Execute the bulk insert
                   await dbManager.executeNonQuery(
-                    `INSERT INTO ${tableName} (_source_file, ${columnString}) VALUES ${valuesSql}`,
+                    `INSERT INTO "${currentTableName}" (_source_file, ${columnString}) VALUES ${valuesSql}`,
                     allParams
                   );
                   
