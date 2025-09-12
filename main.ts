@@ -702,9 +702,6 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
   }
 });
 
-// The findJsonFiles, processJsonFile, and processJsonlFile functions have been removed
-// as we now use the JSONScanner class methods instead
-
 /**
  * Select a folder using the system dialog
  */

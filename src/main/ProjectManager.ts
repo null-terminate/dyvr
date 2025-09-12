@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Project, SourceFolder, Config, PROJECT_CONFIG_FOLDER, PROJECT_CONFIG_FILE } from '../types';
+import { Project, SourceFolder, PROJECT_CONFIG_FOLDER, PROJECT_CONFIG_FILE } from '../types';
 import { ConfigManager } from './ConfigManager';
 import { DatabaseManager } from './DatabaseManager';
 
