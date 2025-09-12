@@ -34,6 +34,7 @@ export interface Project {
 export interface SourceFolder {
   id: string;
   path: string;
+  tableName: string;
 }
 
 export interface View {
@@ -106,7 +107,7 @@ export interface MainProcessAPI {
   selectFolder: (callback: (selectedPath: string | null) => void) => void;
 
   // Source folder operations
-  addSourceFolder: (projectId: string, folderPath: string) => void;
+  addSourceFolder: (projectId: string, folderPath: string, tableName: string) => void;
   onSourceFolderAdded: (callback: (data: { projectId: string, folder: SourceFolder }) => void) => void;
   removeSourceFolder: (projectId: string, folderId: string) => void;
   onSourceFolderRemoved: (callback: (data: { projectId: string, folderId: string }) => void) => void;

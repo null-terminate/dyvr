@@ -16,6 +16,7 @@ export interface Config {
 export interface SourceFolder {
   id: string;
   path: string;
+  tableName: string;  // Custom table name for this source folder
   addedDate: Date;
 }
 
@@ -124,7 +125,7 @@ export interface IPCEvents {
   'load-projects': void;
   'create-project': { name: string; workingDirectory: string };
   'delete-project': string; // projectId
-  'add-source-folder': { projectId: string; folderPath: string };
+  'add-source-folder': { projectId: string; folderPath: string; tableName: string };
   'remove-source-folder': { projectId: string; folderId: string };
   'create-view': { projectId: string; viewName: string };
   'delete-view': { projectId: string; viewId: string };

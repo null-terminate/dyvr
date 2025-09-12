@@ -177,9 +177,9 @@ const ProjectDetail: React.FC = () => {
     setIsAddSourceModalOpen(true);
   };
 
-  const handleSourceDirectorySubmit = (folderPath: string) => {
+  const handleSourceDirectorySubmit = (folderPath: string, tableName: string) => {
     if (api && project && id) {
-      api.addSourceFolder(id, folderPath);
+      api.addSourceFolder(id, folderPath, tableName);
       setIsAddSourceModalOpen(false);
     }
   };
@@ -343,7 +343,17 @@ const ProjectDetail: React.FC = () => {
                       alignItems: 'center'
                     }}
                   >
-                    <span>{folder.path}</span>
+                    <div>
+                      <span>{folder.path}</span>
+                      <div style={{ 
+                        fontSize: '12px', 
+                        color: '#666', 
+                        marginTop: '2px',
+                        fontStyle: 'italic'
+                      }}>
+                        Table: {folder.tableName}
+                      </div>
+                    </div>
                     <div style={{ display: 'flex', alignItems: 'center' }}>
                       <button 
                         onClick={() => handleRemoveSourceFolder(folder.id)}

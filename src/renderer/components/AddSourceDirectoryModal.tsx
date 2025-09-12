@@ -4,11 +4,12 @@ import { useMainProcess } from '../context/MainProcessContext';
 interface AddSourceDirectoryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (folderPath: string) => void;
+  onSubmit: (folderPath: string, tableName: string) => void;
 }
 
 const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpen, onClose, onSubmit }) => {
   const [folderPath, setFolderPath] = useState('');
+  const [tableName, setTableName] = useState('data');
   const [error, setError] = useState<string | null>(null);
   const api = useMainProcess();
 
@@ -21,9 +22,22 @@ const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpe
       return;
     }
     
-    onSubmit(folderPath);
+    if (!tableName.trim()) {
+      setError('Table name is required');
+      return;
+    }
+    
+    // Validate table name format (basic SQL identifier validation)
+    const tableNameRegex = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+    if (!tableNameRegex.test(tableName.trim())) {
+      setError('Table name must start with a letter or underscore and contain only letters, numbers, and underscores');
+      return;
+    }
+    
+    onSubmit(folderPath, tableName.trim());
     // Reset form
     setFolderPath('');
+    setTableName('data');
     setError(null);
   };
 
@@ -56,6 +70,20 @@ const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpe
               />
               <button type="button" onClick={handleSelectFolder}>Browse...</button>
             </div>
+          </div>
+          
+          <div className="form-group">
+            <label htmlFor="tableName">Table Name:</label>
+            <input
+              type="text"
+              id="tableName"
+              value={tableName}
+              onChange={(e) => setTableName(e.target.value)}
+              placeholder="Enter table name (e.g., data, users, products)"
+            />
+            <small style={{ color: '#666', fontSize: '12px', marginTop: '5px', display: 'block' }}>
+              Multiple source folders can write to the same table. Table name must start with a letter or underscore.
+            </small>
           </div>
           
           {error && <div className="error-message">{error}</div>}

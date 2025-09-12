@@ -19,6 +19,7 @@ export const CONFIG_FOLDER = '.dyvr';
  * Database constants
  */
 export const DATABASE_FILENAME = 'project.db';
+export const DEFAULT_TABLE_NAME = 'data';
 
 /**
  * File format constants

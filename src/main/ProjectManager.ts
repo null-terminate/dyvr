@@ -470,7 +470,7 @@ export class ProjectManager {
   /**
    * Add a source folder to a project
    */
-  async addSourceFolder(projectId: string, folderPath: string): Promise<void> {
+  async addSourceFolder(projectId: string, folderPath: string, tableName: string): Promise<void> {
     this._validateInitialized();
     
     if (!projectId || typeof projectId !== 'string') {
@@ -479,6 +479,10 @@ export class ProjectManager {
     
     if (!folderPath || typeof folderPath !== 'string') {
       throw new Error('Folder path must be a non-empty string');
+    }
+
+    if (!tableName || typeof tableName !== 'string') {
+      throw new Error('Table name must be a non-empty string');
     }
 
     try {
@@ -520,6 +524,7 @@ export class ProjectManager {
       const sourceFolder: SourceFolder = {
         id: uuidv4(),
         path: resolvedPath,
+        tableName: tableName,
         addedDate: new Date()
       };
 
