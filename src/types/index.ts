@@ -133,3 +133,23 @@ export interface IPCEvents {
   'execute-query': { projectId: string; query: QueryModel };
   'open-folder': string; // folderPath
 }
+
+export type AWSFailureReason =
+  | "Ok"
+  | "AssumeRoleFailed"
+  | "InvalidBucketArn"
+  | "WrongRegion"
+  | "AccessDenied"
+  | "NoSuchBucket"
+  | "InvalidCognitoArn"
+  | "NetworkOrUnknown";
+
+export type AwsValidationResult = {
+  ok: boolean;
+  reason: AWSFailureReason;
+  httpStatus?: number;
+  attemptedRegion?: string; // region you passed in
+  bucketRegion?: string;    // region S3 says the bucket is in (if known)
+  retried?: boolean;        // true if we auto-retried in hinted region
+};
+

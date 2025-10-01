@@ -1,5 +1,7 @@
 // Export types for the Main Process API
 
+import { AwsValidationResult } from "@/types";
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -143,4 +145,7 @@ export interface MainProcessAPI {
 
   // Remove event listeners
   removeAllListeners: (channel: string) => void;
+
+  // AWS Operations
+  verifyRoleAndBucketAccess: (roleArn: string, bucketArn: string, cognitoArn: string, region: string) => Promise<AwsValidationResult>;
 }

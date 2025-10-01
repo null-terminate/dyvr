@@ -136,6 +136,14 @@ contextBridge.exposeInMainWorld(
     // Remove event listeners
     removeAllListeners: (channel: string) => {
       ipcRenderer.removeAllListeners(channel);
-    }
+    },
+
+    //AWS Operations
+    verifyRoleAndBucketAccess: (roleArn: string, bucketArn: string, cognitoArn: string, region: string) =>
+    ipcRenderer.invoke("verify-aws-resources", { roleArn, bucketArn, cognitoArn, region }),
+
+    onVerifyRoleAndBucketAccess: (callback: (data: { roleArn: string, bucketArn: string, cognitoArn: string, region: string }) => void) => {
+      ipcRenderer.on('aws-resources-verified', (_event, data) => callback(data));
+    },
   }
 );

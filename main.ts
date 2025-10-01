@@ -7,15 +7,20 @@ import { FileScanner } from './src/main/FileScanner';
 import { ConfigManager } from './src/main/ConfigManager';
 import { ScanResults, QueryModel, QueryResult, CONFIG_FILENAME } from './src/types';
 import { DEFAULT_TABLE_NAME } from './src/types/constants';
+import { AwsManager } from './src/main/AwsManager';
+import dotenv from 'dotenv'
 
 // Enable remote debugging for the main process
 app.commandLine.appendSwitch('remote-debugging-port', '9222');
+
+dotenv.config();
 
 // Application managers
 let projectManager: ProjectManager;
 let viewManager: ViewManager;
 let fileScanner: FileScanner;
 let configManager: ConfigManager;
+let awsManager: AwsManager;
 let mainWindow: BrowserWindow | null = null;
 
 function createWindow(): void {
@@ -92,6 +97,9 @@ async function initializeManagers(): Promise<void> {
 
     // Initialize JSONScanner
     fileScanner = new FileScanner();
+
+    // Initialize AWS Manager
+    awsManager = new AwsManager();
 
     // Load projects from config file
     await loadProjectsFromGlobalConfig();
@@ -987,6 +995,40 @@ ipcMain.on('check-view-data', async (event, data: { projectId: string; viewId: s
   } catch (error) {
     console.error('Failed to check view data:', error);
     sendError('Failed to check view data', (error as Error).message);
+  }
+});
+
+/**
+ * Validate given AWS Resources and access (ipc handler for ipcRenderer.invoke)
+ * Returns an AwsValidationResult (or throws) so the renderer's `ipcRenderer.invoke` resolves/rejects correctly.
+ */
+ipcMain.handle('verify-aws-resources', async (_event, data: { roleArn: string; bucketArn: string; cognitoArn: string; region: string; }) => {
+  try {
+    if (!data || !data.roleArn || !data.bucketArn || !data.cognitoArn || !data.region) {
+      throw new Error('Incomplete AWS configuration');
+    }
+
+    // Ensure awsManager is configured
+    const externalId = process.env['AWS_EXTERNAL_ID'] || undefined;
+    if (externalId) {
+      awsManager.setExternalId(externalId);
+    }
+    awsManager.configure(data.roleArn, data.bucketArn, data.cognitoArn, data.region);
+
+    // Validate AWS resources
+    const result = await awsManager.validateAccess();
+
+    // Also emit an event for listeners if desired
+    sendResponse('aws-resources-verified', result);
+
+    // Return the result to the renderer caller of ipcRenderer.invoke
+    return result;
+  } catch (error) {
+    console.error('Failed to validate AWS resources:', error);
+    // Send a generic error event for UI
+    sendError('Failed to validate AWS resources', (error as Error).message);
+    // Throw so the invoke() call in the renderer rejects with this error
+    throw error;
   }
 });
 
