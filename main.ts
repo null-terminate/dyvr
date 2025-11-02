@@ -5,8 +5,10 @@ import { ProjectManager } from './src/main/ProjectManager';
 import { ViewManager } from './src/main/ViewManager';
 import { FileScanner } from './src/main/FileScanner';
 import { ConfigManager } from './src/main/ConfigManager';
-import { ScanResults, QueryModel, QueryResult, CONFIG_FILENAME } from './src/types';
+import { ScanResults, QueryModel, QueryResult, CONFIG_FILENAME, AddSourceFolderRequest } from './src/types';
 import { DEFAULT_TABLE_NAME } from './src/types/constants';
+import { awsManager } from './src/main/AwsManager';
+import type { AwsClientConfig } from './src/main/AwsManager';
 
 // Enable remote debugging for the main process
 app.commandLine.appendSwitch('remote-debugging-port', '9222');
@@ -318,27 +320,18 @@ ipcMain.on('delete-project', async (event, projectId: string) => {
 /**
  * Add a source folder to a project
  */
-ipcMain.on('add-source-folder', async (event, data: { projectId: string; folderPath: string; tableName: string }) => {
+ipcMain.on('add-source-folder', async (event, data: { projectId: string; source: AddSourceFolderRequest }) => {
   try {
-    if (!data || !data.projectId || !data.folderPath || !data.tableName) {
-      throw new Error('Project ID, folder path, and table name are required');
+    if (!data || !data.projectId || !data.source) {
+      throw new Error('Project ID and source configuration are required');
     }
 
-    await projectManager.addSourceFolder(data.projectId, data.folderPath, data.tableName);
-    
-    // Get updated project to return the new source folder
-    const project = await projectManager.getProject(data.projectId);
-    if (project) {
-      const addedFolder = project.sourceFolders.find(folder => 
-        path.resolve(folder.path) === path.resolve(data.folderPath)
-      );
-      if (addedFolder) {
-        sendResponse('source-folder-added', { 
-          projectId: data.projectId, 
-          folder: addedFolder 
-        });
-      }
-    }
+    const addedFolder = await projectManager.addSourceFolder(data.projectId, data.source);
+
+    sendResponse('source-folder-added', { 
+      projectId: data.projectId, 
+      folder: addedFolder 
+    });
   } catch (error) {
     console.error('Failed to add source folder:', error);
     sendError('Failed to add source folder', (error as Error).message);
@@ -365,7 +358,7 @@ ipcMain.on('remove-source-folder', async (event, data: { projectId: string; fold
       throw new Error('Source folder not found');
     }
 
-    await projectManager.removeSourceFolder(data.projectId, folderToRemove.path);
+    await projectManager.removeSourceFolder(data.projectId, folderToRemove.id);
     sendResponse('source-folder-removed', { 
       projectId: data.projectId, 
       folderId: data.folderId 
@@ -442,7 +435,6 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       message: 'Scan started in background. Progress will be reported in the Files tab.' 
     });
 
-    // Collect all unique table names from source folders
     const uniqueTableNames = new Set<string>();
     project.sourceFolders.forEach(folder => {
       if (folder && folder.tableName) {
@@ -450,10 +442,8 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       }
     });
 
-    // Always include the default table to ensure it's dropped even if no source folders specify it
     uniqueTableNames.add(DEFAULT_TABLE_NAME);
 
-    // Drop ALL target tables across all source folders before scanning
     for (const tableName of uniqueTableNames) {
       await dbManager.executeNonQuery(`DROP TABLE IF EXISTS "${tableName}"`);
       await dbManager.executeNonQuery(`
@@ -465,194 +455,253 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       `);
     }
 
-    // Create a map to track processed columns for each table
     const processedColumnsByTable = new Map<string, Set<string>>();
     uniqueTableNames.forEach(tableName => {
       processedColumnsByTable.set(tableName, new Set<string>());
     });
 
+    const supportedExtensions = new Set(['.json', '.jsonl', '.jsonddb', '.csv']);
+    const localFilesBySource = new Map<string, string[]>();
+    const s3ObjectsBySource = new Map<string, string[]>();
+
+    const errors: any[] = [];
     let totalFiles = 0;
     let processedFiles = 0;
     let extractedObjects = 0;
-    const errors: any[] = [];
 
-    // First, count total files to provide better progress reporting
     for (const folder of project.sourceFolders) {
-      if (!folder || !folder.path) continue;
-      
-      try {
-        const jsonFiles = await fileScanner.findFiles(folder.path);
-        totalFiles += jsonFiles.length;
-      } catch (error) {
-        console.warn(`Error counting files in ${folder.path || 'unknown path'}:`, error);
+      if (!folder) {
+        continue;
       }
-    }
 
-    // Process each source folder
-    for (const folder of project.sourceFolders) {
-      if (!folder || !folder.path) continue;
-      
-      try {
-        if (!fs.existsSync(folder.path)) {
-          errors.push({
-            file: folder.path,
-            error: 'Source folder does not exist'
-          });
+      if (folder.type === 'local') {
+        if (!folder.path) {
           continue;
         }
 
-        // Find all supported files in the folder
-        const jsonFiles = await fileScanner.findFiles(folder.path);
-        
-        // Process each file
-        for (let i = 0; i < jsonFiles.length; i++) {
-          const filePath = jsonFiles[i];
-          
-          // Send progress update
-          sendResponse('scan-progress', { 
-            projectId,
-            current: processedFiles, 
-            total: totalFiles, 
-            message: `Processing file ${processedFiles + 1}/${totalFiles}: ${filePath ? path.basename(filePath) : 'unknown file'}` 
+        try {
+          const jsonFiles = await fileScanner.findFiles(folder.path);
+          localFilesBySource.set(folder.id, jsonFiles);
+          totalFiles += jsonFiles.length;
+        } catch (error) {
+          console.warn(`Error counting files in ${folder.path || 'unknown path'}:`, error);
+        }
+      } else if (folder.type === 's3') {
+        try {
+          const awsConfig: AwsClientConfig = {
+            region: folder.region
+          };
+          if (folder.profile) {
+            awsConfig.profile = folder.profile;
+          }
+
+          const keys = await awsManager.listObjects({
+            bucket: folder.bucket,
+            ...(folder.prefix ? { prefix: folder.prefix } : {}),
+            config: awsConfig
           });
-          
-          // Update project status periodically (not on every file to reduce DB writes)
-          await projectManager.updateProjectInRegistry(projectId, {
-            scanStatus: {
-              isScanning: true,
-              progress: {
-                current: processedFiles,
-                total: totalFiles,
-                message: `Processing file ${processedFiles + 1}/${totalFiles}: ${filePath ? path.basename(filePath) : 'unknown file'}`
-              }
+
+          const filteredKeys = keys.filter(key => supportedExtensions.has(path.extname(key).toLowerCase()));
+          s3ObjectsBySource.set(folder.id, filteredKeys);
+          totalFiles += filteredKeys.length;
+        } catch (error) {
+          console.warn(`Error listing objects in s3://${folder.bucket}${folder.prefix ? `/${folder.prefix}` : ''}:`, error);
+          errors.push({
+            file: folder.path,
+            error: `Failed to list S3 objects: ${(error as Error).message}`
+          });
+        }
+      }
+    }
+
+    const progressTotal = totalFiles > 0 ? totalFiles : 1;
+    const CHUNK_SIZE = 50;
+
+    const getProcessedColumns = (tableName: string): Set<string> => {
+      let columns = processedColumnsByTable.get(tableName);
+      if (!columns) {
+        columns = new Set<string>();
+        processedColumnsByTable.set(tableName, columns);
+      }
+      return columns;
+    };
+
+    const insertRecords = async (tableName: string, records: any[], sourceReference: string) => {
+      if (!records || records.length === 0) {
+        return;
+      }
+
+      const processedColumns = getProcessedColumns(tableName);
+
+      for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+        const chunk = records.slice(i, i + CHUNK_SIZE);
+
+        const newColumns = new Set<string>();
+        for (const obj of chunk) {
+          for (const key of Object.keys(obj)) {
+            if (!key.startsWith('_') && !processedColumns.has(key)) {
+              newColumns.add(key);
             }
-          }).catch(error => {
-            console.error('Failed to update project scan status:', error);
-          });
-          
+          }
+        }
+
+        for (const key of newColumns) {
           try {
-            if (filePath) {
-              // Parse the file
-              const jsonData = await fileScanner.parseFile(filePath);
-              
-              // Define chunk size
-              const CHUNK_SIZE = 50;
-              
-              // Get the table name for this source folder
-              const currentTableName = folder.tableName || DEFAULT_TABLE_NAME;
-              const processedColumns = processedColumnsByTable.get(currentTableName) || new Set<string>();
-              
-              // Process objects in chunks
-              for (let i = 0; i < jsonData.length; i += CHUNK_SIZE) {
-                // Get current chunk of objects
-                const chunk = jsonData.slice(i, i + CHUNK_SIZE);
-                
-                // First pass: determine all necessary columns in this chunk
-                const newColumns = new Set<string>();
-                for (const obj of chunk) {
-                  for (const key of Object.keys(obj)) {
-                    if (!key.startsWith('_') && !processedColumns.has(key)) {
-                      newColumns.add(key);
-                    }
-                  }
-                }
-                
-                // Add all new columns to the database at once
-                for (const key of newColumns) {
-                  try {
-                    await dbManager.executeNonQuery(`ALTER TABLE "${currentTableName}" ADD COLUMN "${key}" TEXT`);
-                    processedColumns.add(key);
-                  } catch (columnError) {
-                    // Column might already exist, ignore the error
-                    console.warn(`Column "${key}" might already exist:`, columnError);
-                    processedColumns.add(key);
-                  }
-                }
-                
-                // Second pass: prepare true bulk insert for all objects in the chunk
-                const validObjects = chunk.filter(obj => Object.keys(obj).length > 0);
-                
-                if (validObjects.length > 0) {
-                  // Get all columns across all objects in this chunk
-                  const allColumns = new Set<string>();
-                  for (const obj of validObjects) {
-                    for (const key of Object.keys(obj)) {
-                      if (!key.startsWith('_')) {
-                        allColumns.add(key);
-                      }
-                    }
-                  }
-                  
-                  // Convert to array and sort for consistent order
-                  const columnArray = Array.from(allColumns).sort();
-                  
-                  // Create column string for SQL query
-                  const columnString = columnArray.map(col => `"${col}"`).join(', ');
-                  
-                  // Build the multi-row VALUES part of the query and parameter array
-                  let valuesSql = '';
-                  const allParams: any[] = [];
-                  
-                  validObjects.forEach((obj, index) => {
-                    // Add comma if not the first item
-                    if (index > 0) {
-                      valuesSql += ', ';
-                    }
-                    
-                    // Add source file parameter
-                    allParams.push(filePath);
-                    
-                    // Create placeholders for this row and add values to params array
-                    valuesSql += '(?';  // Start with source file placeholder
-                    
-                    // Add placeholders and values for each column
-                    columnArray.forEach(col => {
-                      valuesSql += ', ?';
-                      // Add the value or null if it doesn't exist
-                      allParams.push(obj[col] !== undefined ? obj[col] : null);
-                    });
-                    
-                    valuesSql += ')';
-                  });
-                  
-                  // Execute the bulk insert
-                  await dbManager.executeNonQuery(
-                    `INSERT INTO "${currentTableName}" (_source_file, ${columnString}) VALUES ${valuesSql}`,
-                    allParams
-                  );
-                  
-                  // Update the count of extracted objects
-                  extractedObjects += validObjects.length;
-                }
-              }
+            await dbManager.executeNonQuery(`ALTER TABLE "${tableName}" ADD COLUMN "${key}" TEXT`);
+            processedColumns.add(key);
+          } catch (columnError) {
+            console.warn(`Column "${key}" might already exist:`, columnError);
+            processedColumns.add(key);
+          }
+        }
+
+        const validObjects = chunk.filter(obj => Object.keys(obj).length > 0);
+        if (validObjects.length === 0) {
+          continue;
+        }
+
+        const allColumns = new Set<string>();
+        for (const obj of validObjects) {
+          for (const key of Object.keys(obj)) {
+            if (!key.startsWith('_')) {
+              allColumns.add(key);
             }
-            
-            processedFiles++;
-            
-            // Yield to the event loop to prevent UI freezing
-            await new Promise(resolve => setTimeout(resolve, 0));
+          }
+        }
+
+        const columnArray = Array.from(allColumns).sort();
+        const hasColumns = columnArray.length > 0;
+        const columnString = columnArray.map(col => `"${col}"`).join(', ');
+        const insertColumns = hasColumns ? `_source_file, ${columnString}` : `_source_file`;
+
+        let valuesSql = '';
+        const allParams: any[] = [];
+
+        validObjects.forEach((obj, index) => {
+          if (index > 0) {
+            valuesSql += ', ';
+          }
+
+          allParams.push(sourceReference);
+          valuesSql += '(?';
+
+          if (hasColumns) {
+            columnArray.forEach(col => {
+              valuesSql += ', ?';
+              allParams.push(obj[col] !== undefined ? obj[col] : null);
+            });
+          }
+
+          valuesSql += ')';
+        });
+
+        await dbManager.executeNonQuery(
+          `INSERT INTO "${tableName}" (${insertColumns}) VALUES ${valuesSql}`,
+          allParams
+        );
+
+        extractedObjects += validObjects.length;
+      }
+    };
+
+    const updateProgress = async (message: string) => {
+      sendResponse('scan-progress', { 
+        projectId,
+        current: processedFiles,
+        total: progressTotal,
+        message 
+      });
+
+      await projectManager.updateProjectInRegistry(projectId, {
+        scanStatus: {
+          isScanning: true,
+          progress: {
+            current: processedFiles,
+            total: progressTotal,
+            message
+          }
+        }
+      }).catch(error => {
+        console.error('Failed to update project scan status:', error);
+      });
+    };
+
+    for (const folder of project.sourceFolders) {
+      if (!folder) {
+        continue;
+      }
+
+      const currentTableName = folder.tableName || DEFAULT_TABLE_NAME;
+
+      if (folder.type === 'local') {
+        const jsonFiles = localFilesBySource.get(folder.id) || [];
+
+        for (const filePath of jsonFiles) {
+          const displayName = filePath ? path.basename(filePath) : 'unknown file';
+          const message = `Processing file ${processedFiles + 1}/${totalFiles || 1}: ${displayName}`;
+          await updateProgress(message);
+
+          try {
+            const jsonData = await fileScanner.parseFile(filePath);
+            await insertRecords(currentTableName, jsonData, filePath);
           } catch (fileError) {
             errors.push({
               file: filePath,
               error: (fileError as Error).message
             });
-            processedFiles++;
           }
+
+          processedFiles++;
+          await new Promise(resolve => setTimeout(resolve, 0));
         }
-      } catch (folderError) {
-        errors.push({
-          file: folder.path,
-          error: `Failed to scan folder: ${(folderError as Error).message}`
-        });
+      } else if (folder.type === 's3') {
+        const objectKeys = s3ObjectsBySource.get(folder.id) || [];
+
+        for (const key of objectKeys) {
+          const virtualPath = `s3://${folder.bucket}/${key}`;
+          const displayName = path.basename(key) || key;
+          const message = `Processing object ${processedFiles + 1}/${totalFiles || 1}: ${displayName}`;
+          await updateProgress(message);
+
+          try {
+            const awsConfig: AwsClientConfig = {
+              region: folder.region
+            };
+            if (folder.profile) {
+              awsConfig.profile = folder.profile;
+            }
+
+            const objectBody = await awsManager.getObjectBody({
+              bucket: folder.bucket,
+              key,
+              config: awsConfig
+            });
+
+            if (!objectBody) {
+              throw new Error('S3 object body is empty');
+            }
+
+            const jsonData = await fileScanner.parseVirtualFile(virtualPath, objectBody);
+            await insertRecords(currentTableName, jsonData, virtualPath);
+          } catch (fileError) {
+            errors.push({
+              file: virtualPath,
+              error: (fileError as Error).message
+            });
+          }
+
+          processedFiles++;
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
       }
     }
 
     // Get the schema of the created table
-    const tableSchema = await dbManager.getDataTableSchema('default');
+    const tableSchema = await dbManager.getDataTableSchema(DEFAULT_TABLE_NAME);
     
     // Create scan results
     const scanResults: ScanResults = {
-      viewId: 'default',
+      viewId: DEFAULT_TABLE_NAME,
       totalFiles,
       processedFiles,
       totalRecords: extractedObjects,
@@ -671,8 +720,8 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
       scanStatus: {
         isScanning: false,
         progress: {
-          current: totalFiles,
-          total: totalFiles,
+          current: processedFiles,
+          total: progressTotal,
           message: `Scan completed. Processed ${processedFiles} files and extracted ${extractedObjects} objects.`
         },
         lastScanResult: {
@@ -686,8 +735,8 @@ ipcMain.on('scan-source-directories', async (event, projectId: string) => {
     // Send progress update - completed
     sendResponse('scan-progress', { 
       projectId,
-      current: 100, 
-      total: 100, 
+      current: processedFiles, 
+      total: progressTotal, 
       message: `Scan completed. Processed ${processedFiles} files and extracted ${extractedObjects} objects.` 
     });
 

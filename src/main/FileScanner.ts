@@ -81,6 +81,30 @@ export class FileScanner {
   }
 
   /**
+   * Parse file contents supplied as a string (e.g., downloaded from S3)
+   */
+  async parseVirtualFile(filePath: string, content: string): Promise<any[]> {
+    try {
+      const extension = path.extname(filePath).toLowerCase();
+
+      switch (extension) {
+        case '.jsonl':
+          return this.parseJsonLContent(filePath, content);
+        case '.json':
+          return this.parseJsonContent(filePath, content);
+        case '.jsonddb':
+          return this.parseDynamoDBJsonContent(filePath, content);
+        case '.csv':
+          return this.parseCsvContent(filePath, content);
+        default:
+          throw new Error(`Unsupported file extension: ${extension}`);
+      }
+    } catch (error) {
+      throw new Error(`Failed to parse virtual file ${filePath}: ${(error as Error).message}`);
+    }
+  }
+
+  /**
    * Parse a JSON file and return its contents as an array
    */
   private async parseJsonFile(filePath: string): Promise<any[]> {
@@ -89,49 +113,8 @@ export class FileScanner {
         throw new Error('File does not exist');
       }
 
-      // No need to check file extension here as parseFile already handles routing
-
       const fileContent = fs.readFileSync(filePath, 'utf8');
-
-      if (!fileContent.trim()) {
-        throw new Error('File is empty');
-      }
-
-      let parsedData: any;
-      try {
-        parsedData = JSON.parse(fileContent);
-      } catch (parseError) {
-        throw new Error(`Invalid JSON format: ${(parseError as Error).message}`);
-      }
-
-      // Ensure data is in array format
-      if (!Array.isArray(parsedData)) {
-        if (typeof parsedData === 'object' && parsedData !== null) {
-          // If it's a single object, wrap it in an array
-          parsedData = [parsedData];
-        } else {
-          throw new Error('JSON content must be an object or array of objects');
-        }
-      }
-
-      // Validate that all items in the array are objects
-      const validObjects: any[] = [];
-      for (let i = 0; i < parsedData.length; i++) {
-        const item = parsedData[i];
-        if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
-          // Flatten nested objects to some degree
-          const flattenedItem = this.flattenObject(item);
-          validObjects.push(flattenedItem);
-        } else {
-          // Skip non-object items but don't fail the entire file
-          // Only log warning in non-test environments
-          if (process.env['NODE_ENV'] !== 'test') {
-            console.warn(`Skipping non-object item at index ${i} in file ${filePath}`);
-          }
-        }
-      }
-
-      return validObjects;
+      return this.parseJsonContent(filePath, fileContent);
     } catch (error) {
       throw new Error(`Failed to parse JSON file ${filePath}: ${(error as Error).message}`);
     }
@@ -366,6 +349,205 @@ export class FileScanner {
     } catch (error) {
       throw new Error(`Failed to parse CSV file ${filePath}: ${(error as Error).message}`);
     }
+  }
+
+  /**
+   * Parse JSON content from a string
+   */
+  private parseJsonContent(filePath: string, fileContent: string): any[] {
+    if (!fileContent.trim()) {
+      throw new Error('File is empty');
+    }
+
+    let parsedData: any;
+    try {
+      parsedData = JSON.parse(fileContent);
+    } catch (parseError) {
+      throw new Error(`Invalid JSON format: ${(parseError as Error).message}`);
+    }
+
+    if (!Array.isArray(parsedData)) {
+      if (typeof parsedData === 'object' && parsedData !== null) {
+        parsedData = [parsedData];
+      } else {
+        throw new Error('JSON content must be an object or array of objects');
+      }
+    }
+
+    const validObjects: any[] = [];
+    for (let i = 0; i < parsedData.length; i++) {
+      const item = parsedData[i];
+      if (typeof item === 'object' && item !== null && !Array.isArray(item)) {
+        const flattenedItem = this.flattenObject(item);
+        validObjects.push(flattenedItem);
+      } else if (process.env['NODE_ENV'] !== 'test') {
+        console.warn(`Skipping non-object item at index ${i} in file ${filePath}`);
+      }
+    }
+
+    if (validObjects.length === 0) {
+      throw new Error('No valid JSON objects found in file');
+    }
+
+    return validObjects;
+  }
+
+  /**
+   * Parse JSONL content from a string
+   */
+  private parseJsonLContent(filePath: string, fileContent: string): any[] {
+    const validObjects: any[] = [];
+    const lines = fileContent.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+
+      if (!line.trim()) {
+        continue;
+      }
+
+      try {
+        const parsedData = JSON.parse(line);
+
+        if (typeof parsedData === 'object' && parsedData !== null && !Array.isArray(parsedData)) {
+          const flattenedItem = this.flattenObject(parsedData);
+          validObjects.push(flattenedItem);
+        } else if (process.env['NODE_ENV'] !== 'test') {
+          console.warn(`Skipping non-object item at line ${i + 1} in file ${filePath}`);
+        }
+      } catch (parseError) {
+        if (process.env['NODE_ENV'] !== 'test') {
+          console.warn(`Error parsing line ${i + 1} in JSONL file ${filePath}: ${(parseError as Error).message}`);
+        }
+      }
+    }
+
+    if (validObjects.length === 0) {
+      throw new Error('No valid JSON objects found in JSONL file');
+    }
+
+    return validObjects;
+  }
+
+  /**
+   * Parse DynamoDB JSON content from a string
+   */
+  private parseDynamoDBJsonContent(filePath: string, fileContent: string): any[] {
+    const validObjects: any[] = [];
+    const lines = fileContent.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+
+      if (!line.trim()) {
+        continue;
+      }
+
+      try {
+        const dynamoDBJson = JSON.parse(line);
+
+        if (typeof dynamoDBJson === 'object' && dynamoDBJson !== null) {
+          let standardItem: any;
+
+          if (dynamoDBJson.hasOwnProperty('Item')) {
+            standardItem = this.convertDynamoDBToStandardJson(dynamoDBJson.Item);
+          } else {
+            standardItem = this.convertDynamoDBToStandardJson(dynamoDBJson);
+          }
+
+          const flattenedItem = this.flattenObject(standardItem);
+          validObjects.push(flattenedItem);
+        } else if (process.env['NODE_ENV'] !== 'test') {
+          console.warn(`Skipping non-object item at line ${i + 1} in file ${filePath}`);
+        }
+      } catch (parseError) {
+        if (process.env['NODE_ENV'] !== 'test') {
+          console.warn(`Error parsing line ${i + 1} in DynamoDB JSON file ${filePath}: ${(parseError as Error).message}`);
+        }
+      }
+    }
+
+    if (validObjects.length === 0) {
+      throw new Error('No valid JSON objects found in DynamoDB JSON file');
+    }
+
+    return validObjects;
+  }
+
+  /**
+   * Parse CSV content from a string
+   */
+  private parseCsvContent(filePath: string, fileContent: string): any[] {
+    const validObjects: any[] = [];
+    const lines = fileContent.split(/\r?\n/);
+    let headers: string[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i] ?? '';
+
+      if (!line.trim()) {
+        continue;
+      }
+
+      try {
+        const values = this.parseCsvLine(line);
+
+        if (headers.length === 0) {
+          headers = values.map(header => header.trim());
+
+          if (headers.length === 0) {
+            throw new Error('CSV file must have at least one column header');
+          }
+
+          const uniqueHeaders = new Set(headers);
+          if (uniqueHeaders.size !== headers.length) {
+            throw new Error('CSV file contains duplicate column headers');
+          }
+
+          continue;
+        }
+
+        if (values.length !== headers.length) {
+          if (process.env['NODE_ENV'] !== 'test') {
+            console.warn(`Skipping line ${i + 1} in CSV file ${filePath}: expected ${headers.length} columns, got ${values.length}`);
+          }
+          continue;
+        }
+
+        const record: any = {};
+        headers.forEach((header, index) => {
+          const rawValue = values[index];
+          if (rawValue === undefined) {
+            record[header] = null;
+            return;
+          }
+
+          let value = rawValue.trim();
+
+          if (value === '') {
+            record[header] = null;
+          } else {
+            record[header] = this.convertCsvValue(value);
+          }
+        });
+
+        validObjects.push(record);
+      } catch (parseError) {
+        if (process.env['NODE_ENV'] !== 'test') {
+          console.warn(`Error parsing line ${i + 1} in CSV file ${filePath}: ${(parseError as Error).message}`);
+        }
+      }
+    }
+
+    if (headers.length === 0) {
+      throw new Error('No valid headers found in CSV file');
+    }
+
+    if (validObjects.length === 0) {
+      throw new Error('No valid data rows found in CSV file');
+    }
+
+    return validObjects;
   }
 
   /**

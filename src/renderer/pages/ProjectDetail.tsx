@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useMainProcess } from '../context/MainProcessContext';
 import AddSourceDirectoryModal from '../components/AddSourceDirectoryModal';
 import RemoveProjectDialog from '../components/RemoveProjectDialog';
-import { Project, ScanStatus } from '../types/mainProcessTypes';
+import { Project, ScanStatus, AddSourceFolderRequest, SourceFolder } from '../types/mainProcessTypes';
 import findIcon from '../../assets/Find.png';
 
 // Import ScanProgress interface
@@ -177,16 +177,16 @@ const ProjectDetail: React.FC = () => {
     setIsAddSourceModalOpen(true);
   };
 
-  const handleSourceDirectorySubmit = (folderPath: string, tableName: string) => {
+  const handleSourceDirectorySubmit = (request: AddSourceFolderRequest) => {
     if (api && project && id) {
-      api.addSourceFolder(id, folderPath, tableName);
+      api.addSourceFolder(id, request);
       setIsAddSourceModalOpen(false);
     }
   };
 
-  const handleRevealFolder = (folderPath: string) => {
-    if (api) {
-      api.openFolder(folderPath);
+  const handleRevealFolder = (folder: SourceFolder) => {
+    if (api && folder.type === 'local') {
+      api.openFolder(folder.path);
     }
   };
 
@@ -329,67 +329,84 @@ const ProjectDetail: React.FC = () => {
             
             {project.sourceFolders && project.sourceFolders.length > 0 ? (
               <ul style={{ listStyle: 'none', padding: 0 }}>
-                {project.sourceFolders.map((folder) => (
-                  <li 
-                    key={folder.id}
-                    style={{
-                      padding: '10px',
-                      marginBottom: '10px',
-                      backgroundColor: 'white',
-                      borderRadius: '4px',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center'
-                    }}
-                  >
-                    <div>
-                      <span>{folder.path}</span>
-                      <div style={{ 
-                        fontSize: '12px', 
-                        color: '#666', 
-                        marginTop: '2px',
-                        fontStyle: 'italic'
-                      }}>
-                        Table: {folder.tableName}
+                {project.sourceFolders.map((folder) => {
+                  const isLocal = folder.type === 'local';
+                  const s3Folder = folder.type === 's3' ? folder : null;
+                  const displayPath = isLocal
+                    ? folder.path
+                    : `s3://${s3Folder?.bucket ?? ''}${s3Folder?.prefix ? `/${s3Folder.prefix}` : ''}`;
+
+                  return (
+                    <li 
+                      key={folder.id}
+                      style={{
+                        padding: '10px',
+                        marginBottom: '10px',
+                        backgroundColor: 'white',
+                        borderRadius: '4px',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.1)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center'
+                      }}
+                    >
+                      <div>
+                        <span style={{ fontWeight: 600 }}>{isLocal ? 'Local' : 'AWS S3'}</span>
+                        <div>{displayPath}</div>
+                        <div style={{ 
+                          fontSize: '12px', 
+                          color: '#666', 
+                          marginTop: '4px',
+                          fontStyle: 'italic'
+                        }}>
+                          Table: {folder.tableName}
+                          {s3Folder && (
+                            <>
+                              {' '}• Region: {s3Folder.region}
+                              {s3Folder.profile ? ` • Profile: ${s3Folder.profile}` : ''}
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center' }}>
-                      <button 
-                        onClick={() => handleRemoveSourceFolder(folder.id)}
-                        className="delete-project-button"
-                        style={{
-                          marginRight: '10px',
-                          padding: '4px 8px',
-                          fontSize: '12px',
-                          color: '#e53935',
-                          border: '1px solid #e53935',
-                          backgroundColor: 'transparent',
-                          cursor: 'pointer'
-                        }}
-                        onMouseOver={(e) => e.currentTarget.style.backgroundColor = '#ffebee'}
-                        onMouseOut={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                        title="Remove source folder"
-                      >
-                        Remove
-                      </button>
-                      <button 
-                        onClick={() => handleRevealFolder(folder.path)}
-                        className="reveal-button"
-                      >
-                        {/* Reveal */}
-                        <img 
-                          src={findIcon} 
-                          alt="Reveal" 
-                          style={{ 
-                            width: '24px', 
-                            height: '24px',
-                          }} 
-                        />
-                      </button>
-                    </div>
-                  </li>
-                ))}
+                      <div style={{ display: 'flex', alignItems: 'center' }}>
+                        <button 
+                          onClick={() => handleRemoveSourceFolder(folder.id)}
+                          className="delete-project-button"
+                          style={{
+                            marginRight: '10px',
+                            padding: '4px 8px',
+                            fontSize: '12px',
+                            color: '#e53935',
+                            border: '1px solid #e53935',
+                            backgroundColor: 'transparent',
+                            cursor: 'pointer'
+                          }}
+                          onMouseOver={(e) => e.currentTarget.style.backgroundColor = '#ffebee'}
+                          onMouseOut={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
+                          title="Remove source"
+                        >
+                          Remove
+                        </button>
+                        {isLocal && (
+                          <button 
+                            onClick={() => handleRevealFolder(folder)}
+                            className="reveal-button"
+                            title="Reveal in File Explorer"
+                          >
+                            <img 
+                              src={findIcon} 
+                              alt="Reveal" 
+                              style={{ 
+                                width: '24px', 
+                                height: '24px',
+                              }} 
+                            />
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             ) : (
               <p>No source directories added yet.</p>
