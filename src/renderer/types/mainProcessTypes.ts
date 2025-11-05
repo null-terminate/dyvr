@@ -31,11 +31,46 @@ export interface Project {
   scanStatus?: ScanStatus;  // Current scan status and progress
 }
 
-export interface SourceFolder {
+export type SourceLocationType = 'local' | 's3';
+
+export interface BaseSourceFolder {
   id: string;
+  type: SourceLocationType;
+  tableName: string;
+  path: string;
+}
+
+export interface LocalSourceFolder extends BaseSourceFolder {
+  type: 'local';
+  path: string;
+}
+
+export interface S3SourceFolder extends BaseSourceFolder {
+  type: 's3';
+  bucket: string;
+  prefix?: string;
+  region: string;
+  profile?: string;
+}
+
+export type SourceFolder = LocalSourceFolder | S3SourceFolder;
+
+export interface AddLocalSourceFolderRequest {
+  type: 'local';
   path: string;
   tableName: string;
 }
+
+export interface AddS3SourceFolderRequest {
+  type: 's3';
+  bucket: string;
+  prefix?: string;
+  region: string;
+  profile?: string;
+  tableName: string;
+}
+
+export type AddSourceFolderRequest = AddLocalSourceFolderRequest | AddS3SourceFolderRequest;
 
 export interface View {
   id: string;
@@ -107,7 +142,7 @@ export interface MainProcessAPI {
   selectFolder: (callback: (selectedPath: string | null) => void) => void;
 
   // Source folder operations
-  addSourceFolder: (projectId: string, folderPath: string, tableName: string) => void;
+  addSourceFolder: (projectId: string, source: AddSourceFolderRequest) => void;
   onSourceFolderAdded: (callback: (data: { projectId: string, folder: SourceFolder }) => void) => void;
   removeSourceFolder: (projectId: string, folderId: string) => void;
   onSourceFolderRemoved: (callback: (data: { projectId: string, folderId: string }) => void) => void;

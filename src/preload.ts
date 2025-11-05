@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { AddSourceFolderRequest } from './renderer/types/mainProcessTypes';
 
 // Expose protected methods that allow the renderer process to use
 // the ipcRenderer without exposing the entire object
@@ -34,8 +35,8 @@ contextBridge.exposeInMainWorld(
   },
 
     // Source folder operations
-    addSourceFolder: (projectId: string, folderPath: string, tableName: string) => {
-      ipcRenderer.send('add-source-folder', { projectId, folderPath, tableName });
+    addSourceFolder: (projectId: string, source: AddSourceFolderRequest) => {
+      ipcRenderer.send('add-source-folder', { projectId, source });
     },
     onSourceFolderAdded: (callback: (data: { projectId: string, folder: any }) => void) => {
       ipcRenderer.on('source-folder-added', (_event, data) => callback(data));

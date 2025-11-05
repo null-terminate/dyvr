@@ -1,14 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMainProcess } from '../context/MainProcessContext';
+import type { AddSourceFolderRequest, AddS3SourceFolderRequest } from '../types/mainProcessTypes';
 
 interface AddSourceDirectoryModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (folderPath: string, tableName: string) => void;
+  onSubmit: (request: AddSourceFolderRequest) => void;
 }
 
 const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpen, onClose, onSubmit }) => {
+  const [sourceType, setSourceType] = useState<'local' | 's3'>('local');
   const [folderPath, setFolderPath] = useState('');
+  const [bucket, setBucket] = useState('');
+  const [prefix, setPrefix] = useState('');
+  const [region, setRegion] = useState('us-east-1');
+  const [profile, setProfile] = useState('');
   const [tableName, setTableName] = useState('data');
   const [error, setError] = useState<string | null>(null);
   const api = useMainProcess();
@@ -16,39 +22,102 @@ const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpe
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     
-    // Validate input
-    if (!folderPath.trim()) {
-      setError('Folder path is required');
-      return;
-    }
-    
-    if (!tableName.trim()) {
+    const trimmedTableName = tableName.trim();
+    if (!trimmedTableName) {
       setError('Table name is required');
       return;
     }
-    
-    // Validate table name format (basic SQL identifier validation)
+
     const tableNameRegex = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
-    if (!tableNameRegex.test(tableName.trim())) {
+    if (!tableNameRegex.test(trimmedTableName)) {
       setError('Table name must start with a letter or underscore and contain only letters, numbers, and underscores');
       return;
     }
-    
-    onSubmit(folderPath, tableName.trim());
-    // Reset form
+
+    if (sourceType === 'local') {
+      if (!folderPath.trim()) {
+        setError('Folder path is required');
+        return;
+      }
+
+      const request: AddSourceFolderRequest = {
+        type: 'local',
+        path: folderPath.trim(),
+        tableName: trimmedTableName
+      };
+
+      onSubmit(request);
+    } else {
+      if (!bucket.trim()) {
+        setError('Bucket name is required');
+        return;
+      }
+
+      if (!region.trim()) {
+        setError('Region is required');
+        return;
+      }
+
+      const request: AddS3SourceFolderRequest = {
+        type: 's3',
+        bucket: bucket.trim(),
+        region: region.trim(),
+        tableName: trimmedTableName
+      };
+
+      const trimmedPrefix = prefix.trim();
+      if (trimmedPrefix) {
+        request.prefix = trimmedPrefix;
+      }
+
+      const trimmedProfile = profile.trim();
+      if (trimmedProfile) {
+        request.profile = trimmedProfile;
+      }
+
+      onSubmit(request);
+    }
+
+    resetForm();
+  };
+
+  const resetForm = () => {
+    setSourceType('local');
     setFolderPath('');
+    setBucket('');
+    setPrefix('');
+    setRegion('us-east-1');
+    setProfile('');
     setTableName('data');
     setError(null);
   };
 
+  useEffect(() => {
+    if (!isOpen) {
+      setSourceType('local');
+      setFolderPath('');
+      setBucket('');
+      setPrefix('');
+      setRegion('us-east-1');
+      setProfile('');
+      setTableName('data');
+      setError(null);
+    }
+  }, [isOpen]);
+
   const handleSelectFolder = () => {
-    if (api) {
+    if (api && sourceType === 'local') {
       api.selectFolder((selectedPath: string | null) => {
         if (selectedPath) {
           setFolderPath(selectedPath);
         }
       });
     }
+  };
+
+  const handleCancel = () => {
+    resetForm();
+    onClose();
   };
 
   if (!isOpen) return null;
@@ -59,18 +128,98 @@ const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpe
         <h2>Add Source Directory</h2>
         <form onSubmit={handleSubmit}>
           <div className="form-group">
-            <label htmlFor="folderPath">Folder Path:</label>
-            <div className="folder-input">
-              <input
-                type="text"
-                id="folderPath"
-                value={folderPath}
-                onChange={(e) => setFolderPath(e.target.value)}
-                placeholder="Select folder path"
-              />
-              <button type="button" onClick={handleSelectFolder}>Browse...</button>
+            <label>Source Type:</label>
+            <div style={{ display: 'flex', gap: '20px' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <input
+                  type="radio"
+                  name="sourceType"
+                  value="local"
+                  checked={sourceType === 'local'}
+                  onChange={() => {
+                    setSourceType('local');
+                    setError(null);
+                  }}
+                />
+                Local Folder
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <input
+                  type="radio"
+                  name="sourceType"
+                  value="s3"
+                  checked={sourceType === 's3'}
+                  onChange={() => {
+                    setSourceType('s3');
+                    setError(null);
+                  }}
+                />
+                AWS S3 Bucket
+              </label>
             </div>
           </div>
+
+          {sourceType === 'local' ? (
+            <div className="form-group">
+              <label htmlFor="folderPath">Folder Path:</label>
+              <div className="folder-input">
+                <input
+                  type="text"
+                  id="folderPath"
+                  value={folderPath}
+                  onChange={(e) => setFolderPath(e.target.value)}
+                  placeholder="Select folder path"
+                />
+                <button type="button" onClick={handleSelectFolder}>Browse...</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label htmlFor="bucket">Bucket:</label>
+                <input
+                  type="text"
+                  id="bucket"
+                  value={bucket}
+                  onChange={(e) => setBucket(e.target.value)}
+                  placeholder="example-bucket"
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="prefix">Prefix (optional):</label>
+                <input
+                  type="text"
+                  id="prefix"
+                  value={prefix}
+                  onChange={(e) => setPrefix(e.target.value)}
+                  placeholder="path/to/data"
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="region">Region:</label>
+                <input
+                  type="text"
+                  id="region"
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="us-east-1"
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="profile">Profile (optional):</label>
+                <input
+                  type="text"
+                  id="profile"
+                  value={profile}
+                  onChange={(e) => setProfile(e.target.value)}
+                  placeholder="default"
+                />
+                <small style={{ color: '#666', fontSize: '12px', marginTop: '5px', display: 'block' }}>
+                  Leave blank to use the default AWS credential resolution (environment variables, shared credentials file, etc.).
+                </small>
+              </div>
+            </>
+          )}
           
           <div className="form-group">
             <label htmlFor="tableName">Table Name:</label>
@@ -89,7 +238,7 @@ const AddSourceDirectoryModal: React.FC<AddSourceDirectoryModalProps> = ({ isOpe
           {error && <div className="error-message">{error}</div>}
           
           <div className="modal-actions">
-            <button type="button" onClick={onClose}>Cancel</button>
+            <button type="button" onClick={handleCancel}>Cancel</button>
             <button type="submit">Add Directory</button>
           </div>
         </form>

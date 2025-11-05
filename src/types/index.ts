@@ -13,12 +13,47 @@ export interface Config {
   };
 }
 
-export interface SourceFolder {
+export type SourceLocationType = 'local' | 's3';
+
+export interface BaseSourceFolder {
   id: string;
-  path: string;
-  tableName: string;  // Custom table name for this source folder
+  type: SourceLocationType;
+  tableName: string;
   addedDate: Date;
+  path: string;
 }
+
+export interface LocalSourceFolder extends BaseSourceFolder {
+  type: 'local';
+  path: string;
+}
+
+export interface S3SourceFolder extends BaseSourceFolder {
+  type: 's3';
+  bucket: string;
+  prefix?: string;
+  region: string;
+  profile?: string;
+}
+
+export type SourceFolder = LocalSourceFolder | S3SourceFolder;
+
+export interface AddLocalSourceFolderRequest {
+  type: 'local';
+  path: string;
+  tableName: string;
+}
+
+export interface AddS3SourceFolderRequest {
+  type: 's3';
+  bucket: string;
+  prefix?: string;
+  region: string;
+  profile?: string;
+  tableName: string;
+}
+
+export type AddSourceFolderRequest = AddLocalSourceFolderRequest | AddS3SourceFolderRequest;
 
 export interface ScanStatus {
   isScanning: boolean;  // Whether a scan is currently in progress
@@ -125,7 +160,7 @@ export interface IPCEvents {
   'load-projects': void;
   'create-project': { name: string; workingDirectory: string };
   'delete-project': string; // projectId
-  'add-source-folder': { projectId: string; folderPath: string; tableName: string };
+  'add-source-folder': { projectId: string; source: AddSourceFolderRequest };
   'remove-source-folder': { projectId: string; folderId: string };
   'create-view': { projectId: string; viewName: string };
   'delete-view': { projectId: string; viewId: string };

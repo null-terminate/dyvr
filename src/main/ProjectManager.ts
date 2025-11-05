@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import * as fs from 'fs';
 import * as path from 'path';
-import { Project, SourceFolder, PROJECT_CONFIG_FOLDER, PROJECT_CONFIG_FILE } from '../types';
+import { Project, SourceFolder, S3SourceFolder, AddSourceFolderRequest, PROJECT_CONFIG_FOLDER, PROJECT_CONFIG_FILE } from '../types';
 import { ConfigManager } from './ConfigManager';
 import { DatabaseManager } from './DatabaseManager';
 
@@ -90,7 +90,52 @@ export class ProjectManager {
             // Use data from project.json
             if (projectData.id) project.id = projectData.id;
             if (projectData.name) project.name = projectData.name;
-            if (projectData.sourceFolders) project.sourceFolders = projectData.sourceFolders;
+          if (projectData.sourceFolders) {
+            project.sourceFolders = projectData.sourceFolders.map((folder: any) => {
+              const type = folder?.type === 's3' ? 's3' : 'local';
+              const addedDate = folder?.addedDate ? new Date(folder.addedDate) : new Date();
+              if (type === 's3') {
+                const bucket = typeof folder?.bucket === 'string' ? folder.bucket.trim() : '';
+                const rawPrefix = typeof folder?.prefix === 'string' ? folder.prefix : '';
+                const trimmedPrefix = rawPrefix ? rawPrefix.trim() : '';
+                const normalizedPrefix = trimmedPrefix
+                  ? trimmedPrefix.replace(/^\/*/, '').replace(/\/*$/, '')
+                  : '';
+                const rawProfile = typeof folder?.profile === 'string' ? folder.profile : '';
+                const normalizedProfile = rawProfile ? rawProfile.trim() : '';
+                const region = typeof folder?.region === 'string' ? folder.region.trim() : '';
+                const s3Path = folder?.path || `s3://${bucket}${normalizedPrefix ? `/${normalizedPrefix}` : ''}`;
+
+                const s3Folder: S3SourceFolder = {
+                  id: folder?.id || uuidv4(),
+                  type: 's3',
+                  bucket,
+                  region,
+                  path: s3Path,
+                  tableName: folder?.tableName || 'data',
+                  addedDate
+                };
+
+                if (normalizedPrefix) {
+                  s3Folder.prefix = normalizedPrefix;
+                }
+
+                if (normalizedProfile) {
+                  s3Folder.profile = normalizedProfile;
+                }
+
+                return s3Folder;
+              }
+
+              return {
+                id: folder?.id || uuidv4(),
+                type: 'local',
+                path: folder?.path || '',
+                tableName: folder?.tableName || 'data',
+                addedDate
+              } as SourceFolder;
+            });
+          }
             if (projectData.createdDate) project.createdDate = new Date(projectData.createdDate);
             if (projectData.lastModified) project.lastModified = new Date(projectData.lastModified);
             if (projectData.scanStatus) project.scanStatus = projectData.scanStatus;
@@ -470,19 +515,11 @@ export class ProjectManager {
   /**
    * Add a source folder to a project
    */
-  async addSourceFolder(projectId: string, folderPath: string, tableName: string): Promise<void> {
+  async addSourceFolder(projectId: string, request: AddSourceFolderRequest): Promise<SourceFolder> {
     this._validateInitialized();
     
     if (!projectId || typeof projectId !== 'string') {
       throw new Error('Project ID must be a non-empty string');
-    }
-    
-    if (!folderPath || typeof folderPath !== 'string') {
-      throw new Error('Folder path must be a non-empty string');
-    }
-
-    if (!tableName || typeof tableName !== 'string') {
-      throw new Error('Table name must be a non-empty string');
     }
 
     try {
@@ -492,53 +529,128 @@ export class ProjectManager {
         throw new Error(`Project with ID "${projectId}" not found`);
       }
 
-      // Validate folder path
-      const resolvedPath = path.resolve(folderPath);
-      
-      if (!fs.existsSync(resolvedPath)) {
-        throw new Error(`Folder path does not exist: ${resolvedPath}`);
+      const trimmedTableName = request.tableName?.trim();
+      if (!trimmedTableName) {
+        throw new Error('Table name must be a non-empty string');
       }
 
-      const stats = fs.statSync(resolvedPath);
-      if (!stats.isDirectory()) {
-        throw new Error(`Path is not a directory: ${resolvedPath}`);
+      let sourceFolder: SourceFolder;
+
+      if (request.type === 'local') {
+        if (!request.path || typeof request.path !== 'string') {
+          throw new Error('Folder path must be a non-empty string');
+        }
+
+        const resolvedPath = path.resolve(request.path);
+
+        if (!fs.existsSync(resolvedPath)) {
+          throw new Error(`Folder path does not exist: ${resolvedPath}`);
+        }
+
+        const stats = fs.statSync(resolvedPath);
+        if (!stats.isDirectory()) {
+          throw new Error(`Path is not a directory: ${resolvedPath}`);
+        }
+
+        try {
+          fs.accessSync(resolvedPath, fs.constants.R_OK);
+        } catch (accessError) {
+          throw new Error(`Folder is not accessible: ${(accessError as Error).message}`);
+        }
+
+        const isDuplicate = project.sourceFolders.some(folder => 
+          folder.type === 'local' && path.resolve(folder.path) === resolvedPath
+        );
+
+        if (isDuplicate) {
+          throw new Error(`Folder "${resolvedPath}" is already added to this project`);
+        }
+
+        sourceFolder = {
+          id: uuidv4(),
+          type: 'local',
+          path: resolvedPath,
+          tableName: trimmedTableName,
+          addedDate: new Date()
+        };
+      } else {
+        if (!request.bucket || typeof request.bucket !== 'string') {
+          throw new Error('S3 bucket name is required');
+        }
+        if (!request.region || typeof request.region !== 'string') {
+          throw new Error('AWS region is required for S3 sources');
+        }
+
+        const normalizedBucket = request.bucket.trim();
+        if (!normalizedBucket) {
+          throw new Error('S3 bucket name is required');
+        }
+
+        const normalizedRegion = request.region.trim();
+        if (!normalizedRegion) {
+          throw new Error('AWS region is required for S3 sources');
+        }
+        const normalizedPrefix = request.prefix
+          ? request.prefix.trim().replace(/^\/*/, '').replace(/\/*$/, '')
+          : '';
+        const normalizedProfile = request.profile ? request.profile.trim() : '';
+        const displayPath = normalizedPrefix && normalizedPrefix.length > 0
+          ? `s3://${normalizedBucket}/${normalizedPrefix}`
+          : `s3://${normalizedBucket}`;
+
+        const isDuplicate = project.sourceFolders.some(folder => {
+          if (folder.type !== 's3') {
+            return false;
+          }
+
+          const existingPrefix = folder.prefix || '';
+          const requestedPrefix = normalizedPrefix || '';
+          const existingProfile = folder.profile || '';
+          const requestedProfile = normalizedProfile || '';
+
+          return (
+            folder.bucket === normalizedBucket &&
+            existingPrefix === requestedPrefix &&
+            folder.region === normalizedRegion &&
+            existingProfile === requestedProfile
+          );
+        });
+
+        if (isDuplicate) {
+          throw new Error(`S3 source "${displayPath}" is already added to this project`);
+        }
+
+        const s3Folder: S3SourceFolder = {
+          id: uuidv4(),
+          type: 's3',
+          bucket: normalizedBucket,
+          region: normalizedRegion,
+          path: displayPath,
+          tableName: trimmedTableName,
+          addedDate: new Date()
+        };
+
+        if (normalizedPrefix) {
+          s3Folder.prefix = normalizedPrefix;
+        }
+
+        if (normalizedProfile) {
+          s3Folder.profile = normalizedProfile;
+        }
+
+        sourceFolder = s3Folder;
       }
 
-      // Verify folder is accessible
-      try {
-        fs.accessSync(resolvedPath, fs.constants.R_OK);
-      } catch (accessError) {
-        throw new Error(`Folder is not accessible: ${(accessError as Error).message}`);
-      }
-
-      // Check if folder is already added to this project
-      const isDuplicate = project.sourceFolders.some(folder => 
-        path.resolve(folder.path) === resolvedPath
-      );
-      
-      if (isDuplicate) {
-        throw new Error(`Folder "${resolvedPath}" is already added to this project`);
-      }
-
-      // Create source folder object
-      const sourceFolder: SourceFolder = {
-        id: uuidv4(),
-        path: resolvedPath,
-        tableName: tableName,
-        addedDate: new Date()
-      };
-
-      // Add to project's source folders and update registry
-      const updatedProject = {
+      const updatedProject: Project = {
         ...project,
         sourceFolders: [...project.sourceFolders, sourceFolder],
         lastModified: new Date()
       };
 
-      const result = await this.updateProjectInRegistry(projectId, updatedProject);
-
-      // Save to project.json file (source folders are now stored only in project.json)
+      await this.updateProjectInRegistry(projectId, updatedProject);
       await this.saveProjectJson(updatedProject);
+
+      return sourceFolder;
     } catch (error) {
       if ((error as Error).message.includes('not found') || 
           (error as Error).message.includes('does not exist') || 
@@ -554,15 +666,15 @@ export class ProjectManager {
   /**
    * Remove a source folder from a project
    */
-  async removeSourceFolder(projectId: string, folderPath: string): Promise<void> {
+  async removeSourceFolder(projectId: string, folderId: string): Promise<void> {
     this._validateInitialized();
     
     if (!projectId || typeof projectId !== 'string') {
       throw new Error('Project ID must be a non-empty string');
     }
     
-    if (!folderPath || typeof folderPath !== 'string') {
-      throw new Error('Folder path must be a non-empty string');
+    if (!folderId || typeof folderId !== 'string') {
+      throw new Error('Source folder ID must be a non-empty string');
     }
 
     try {
@@ -572,15 +684,11 @@ export class ProjectManager {
         throw new Error(`Project with ID "${projectId}" not found`);
       }
 
-      const resolvedPath = path.resolve(folderPath);
-
       // Find the source folder to remove
-      const folderIndex = project.sourceFolders.findIndex(folder => 
-        path.resolve(folder.path) === resolvedPath
-      );
+      const folderIndex = project.sourceFolders.findIndex(folder => folder.id === folderId);
 
       if (folderIndex === -1) {
-        throw new Error(`Folder "${resolvedPath}" is not added to this project`);
+        throw new Error(`Source folder with ID "${folderId}" is not added to this project`);
       }
 
       const folderToRemove = project.sourceFolders[folderIndex];
@@ -596,7 +704,7 @@ export class ProjectManager {
         lastModified: new Date()
       };
 
-      const result = await this.updateProjectInRegistry(projectId, updatedProject);
+      await this.updateProjectInRegistry(projectId, updatedProject);
 
       // Save to project.json file (source folders are now stored only in project.json)
       await this.saveProjectJson(updatedProject);
