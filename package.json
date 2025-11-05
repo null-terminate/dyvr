@@ -10,7 +10,7 @@
     "build:main:watch": "tsc --watch",
     "build:renderer": "webpack --config webpack.config.js",
     "build:renderer:watch": "webpack --config webpack.config.js --watch",
-    "copy-assets": "shx mkdir -p dist/src/assets && shx cp -r src/assets/* dist/src/assets",
+    "copy-assets": "mkdir -p dist/src/assets && cp -r src/assets/* dist/src/assets/",
     "build": "npm run build:main && npm run build:renderer && npm run copy-assets",
     "rebuild": "npm run clean && npm run build",
     "start": "electron .",
@@ -18,14 +18,14 @@
     "dev:debug": "concurrently \"npm run build:main:watch\" \"npm run dev:renderer\" \"electron --inspect=9229 . --dev\"",
     "dev:renderer": "webpack serve --config webpack.config.js",
     "package": "electron-builder",
-    "package:mac": "cross-env dotenv electron-builder --mac",
+    "package:mac": "dotenv electron-builder --mac",
     "package:dir": "electron-builder --mac dir",
     "package:mas": "electron-builder --mac mas",
     "package:mas-dev": "electron-builder --mac mas-dev",
-    "dist": "cross-env dotenv electron-builder --publish=never",
+    "dist": "dotenv electron-builder --publish=never",
     "test": "jest",
     "test:watch": "jest --watch",
-    "clean": "rimraf dist"
+    "clean": "rm -rf dist"
   },
   "build": {
     "appId": "com.null-terminate.dyvr",
@@ -103,7 +103,6 @@
     "@types/jest": "^30.0.0",
     "@types/jsdom": "^21.1.7",
     "@types/node": "^24.1.0",
-    "@types/sqlite3": "^3.1.11",
     "@types/uuid": "^10.0.0",
     "concurrently": "^9.2.0",
     "copy-webpack-plugin": "^13.0.0",
@@ -144,7 +143,7 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.7.1",
-    "sqlite3": "^5.0.0",
+    "sqlite3": "^5.1.7",
     "uuid": "^11.1.0"
   },
   "jest": {
